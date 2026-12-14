@@ -1,0 +1,4 @@
+# Local host credentials and runtime data
+agent.json
+runtime/
+servers/
