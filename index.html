@@ -172,6 +172,7 @@ label.ck{display:inline-flex;gap:6px;align-items:center;margin-right:10px}
       <a data-t="files" data-need="files">Files</a>
       <a data-t="versions" data-need="versions">Versions</a>
       <a data-t="plugins" data-need="files">Plugins</a>
+      <a data-t="java" data-need="versions">Java</a>
       <a data-t="users" data-need="owner">Users</a>
       <a data-t="settings" data-need="owner">Settings</a>
     </nav>
@@ -222,6 +223,22 @@ label.ck{display:inline-flex;gap:6px;align-items:center;margin-right:10px}
           <select id="psort" style="width:auto"><option value="relevance">Relevance</option><option value="downloads">Most downloads</option><option value="newest">Newest</option><option value="updated">Recently updated</option></select>
         </div>
         <div class="list" id="plist"></div>
+      </section>
+
+      <section class="tab" id="t-java">
+        <div class="card">
+          <h3>Java runtime</h3>
+          <p>Install Java versions on the host and choose which one this server uses. Automatic follows the Java version required by the installed Minecraft version.</p>
+          <div class="row wrap">
+            <label class="fld"><span>Available Java versions</span><select id="jver" style="min-width:150px"><option value="8">Java 8</option><option value="11">Java 11</option><option value="17">Java 17</option><option value="21">Java 21</option><option value="25">Java 25</option></select></label>
+            <button class="b-go" id="bJavaInstall">Install Java</button>
+            <button id="bJavaUse">Use selected</button>
+            <button id="bJavaAuto">Use automatic</button>
+            <button id="bJavaRefresh">Refresh</button>
+          </div>
+          <p class="hint" id="jstatus">Loading installed runtimes…</p>
+          <div id="jlist" class="list" style="min-height:60px;max-height:220px"></div>
+        </div>
       </section>
 
       <section class="tab" id="t-users">
@@ -627,6 +644,7 @@ document.querySelectorAll('nav a').forEach(a => a.onclick = () => {
   if (a.dataset.t === 'versions' && !$('vlist').children.length) loadVersions();
   if (a.dataset.t === 'files') loadDir(cwd);
   if (a.dataset.t === 'plugins') pSearch(false);
+  if (a.dataset.t === 'java') loadJava();
 });
 
 /* ---------- files ---------- */
@@ -736,6 +754,50 @@ function drawVersions() {
 $('vkind').onchange = loadVersions;
 $('vq').oninput = drawVersions;
 
+/* ---------- Java runtimes ---------- */
+async function loadJava() {
+  const list = $('jlist'), status = $('jstatus');
+  list.innerHTML = '<div class="vrow">Checking Java runtimes…</div>';
+  try {
+    const data = await rpc('java-list');
+    const installed = Array.isArray(data && data.installed) ? data.installed : [];
+    const selected = Number(data && data.selected) || 0;
+    const automatic = selected === 0;
+    status.textContent = automatic
+      ? 'Current setting: Automatic (detected from the Minecraft version).'
+      : `Current setting: Java ${selected}.`;
+    list.innerHTML = '';
+    [8, 11, 17, 21, 25].forEach(v => {
+      const row = document.createElement('div'); row.className = 'vrow';
+      const ok = installed.includes(v);
+      row.innerHTML = `<span class="v">Java ${v}</span><span class="tag">${ok ? (selected === v ? 'selected · installed' : 'installed') : 'not installed'}</span>`;
+      list.appendChild(row);
+    });
+    $('jver').value = String(installed.includes(21) ? 21 : 17);
+    $('jstatus').textContent += ` Installed: ${installed.length ? installed.map(v => 'Java ' + v).join(', ') : 'none yet'}.`;
+  } catch (e) {
+    list.innerHTML = '<div class="vrow">Could not load Java runtimes.</div>';
+    status.textContent = e.message;
+  }
+}
+$('bJavaRefresh').onclick = loadJava;
+$('bJavaInstall').onclick = async () => {
+  const major = Number($('jver').value);
+  $('bJavaInstall').disabled = true;
+  try { await rpc('java-install', { major }, 0); toast('Java ' + major + ' installed.'); await loadJava(); }
+  catch (e) { toast(e.message, true); }
+  finally { $('bJavaInstall').disabled = false; }
+};
+$('bJavaUse').onclick = async () => {
+  const major = Number($('jver').value);
+  try { await rpc('java-select', { major }, 0); toast('This server will use Java ' + major + ' on its next start.'); await loadJava(); }
+  catch (e) { toast(e.message, true); }
+};
+$('bJavaAuto').onclick = async () => {
+  try { await rpc('java-select', { major: 0 }, 0); toast('Automatic Java selection enabled.'); await loadJava(); }
+  catch (e) { toast(e.message, true); }
+};
+
 /* ---------- plugins (Modrinth) ---------- */
 const LOADERS = {
   paper: ['paper', 'spigot', 'bukkit'], spigot: ['spigot', 'bukkit'], bukkit: ['bukkit'],
@@ -794,8 +856,9 @@ function pRow(h, t) {
     try {
       const args = pm === 'auto' ? { project: h.project_id } : { project: h.project_id, kind: t.kind, mc: t.mc };
       const d = await rpc('modrinth', args, 120000);
-      toast(`Installed ${d.file} (${d.version}). Restart the server to load it.`);
-      if (d.required.length) toast('Also needs: ' + d.required.join(', '));
+      toast(`Installed ${d && d.file ? d.file : 'plugin'}${d && d.version ? ' (' + d.version + ')' : ''}. Restart the server to load it.`);
+      const required = d && Array.isArray(d.required) ? d.required : [];
+      if (required.length) toast('Also needs: ' + required.join(', '));
       b.textContent = 'Installed';
     } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = 'Install'; }
   };
