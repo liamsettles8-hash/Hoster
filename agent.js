@@ -195,6 +195,12 @@ async function mojangJava(version) {
 }
 async function resolveJava(s) {
   const c = cs(s);
+  if (Number(c.javaVersion) > 0) {
+    const chosen = Number(c.javaVersion);
+    if (![8, 11, 17, 21, 25].includes(chosen)) throw new Error('Unsupported Java version selected');
+    log(s, `[agent] Using manually selected Java ${chosen}`);
+    return chosen;
+  }
   setTask(s, `Checking which Java Minecraft ${c.version || ''} needs`);
   let major = null;
   try { major = await mojangJava(c.version); } catch {}
@@ -354,9 +360,10 @@ async function modrinthInstall(s, project, kind, mc) {
   if (!loaders) throw new Error(`${kind || 'This server type'} does not support plugins. Install Paper from the Versions tab.`);
   const q = `loaders=${encodeURIComponent(JSON.stringify(loaders))}&game_versions=${encodeURIComponent(JSON.stringify([mc]))}`;
   const vs = await getJson(`https://api.modrinth.com/v2/project/${encodeURIComponent(project)}/version?${q}`);
-  if (!vs.length) throw new Error(`No version of this plugin supports ${kind} ${mc}`);
-  const v = vs.find(x => x.version_type === 'release') || vs[0];
-  const file = v.files.find(f => f.primary) || v.files[0];
+  if (!Array.isArray(vs) || !vs.length) throw new Error(`No version of this plugin supports ${kind} ${mc}`);
+  const v = vs.find(x => x && x.version_type === 'release') || vs[0];
+  const files = Array.isArray(v && v.files) ? v.files : [];
+  const file = files.find(f => f && f.primary) || files[0];
   if (!file || !/\.jar$/i.test(file.filename)) throw new Error('This plugin has no .jar download');
   const dir = path.join(s.dir, 'plugins');
   fs.mkdirSync(dir, { recursive: true });
@@ -368,7 +375,7 @@ async function modrinthInstall(s, project, kind, mc) {
     try { required = (await getJson(`https://api.modrinth.com/v2/projects?ids=${encodeURIComponent(JSON.stringify(ids))}`)).map(p => p.title); } catch {}
   }
   log(s, `[agent] Installed plugin ${file.filename} (${v.version_number}) from Modrinth`);
-  return { file: file.filename, version: v.version_number, required };
+  return { file: file.filename, version: v.version_number || 'unknown', required: Array.isArray(required) ? required : [] };
 }
 
 // ---------- files ----------
@@ -386,7 +393,7 @@ const ramCap = uid => Math.max(512, Math.min(totalMb() - 512, uid === cfg.owner 
 const NEED = {
   start: 'control', stop: 'control', kill: 'control', input: 'control', clear: 'control',
   ls: 'files', read: 'files', write: 'files', mkdir: 'files', delete: 'files', rename: 'files', upload: 'files', modrinth: 'files',
-  versions: 'versions', install: 'versions', setconfig: 'owner'
+  versions: 'versions', install: 'versions', 'java-list': 'versions', 'java-install': 'versions', 'java-select': 'versions', setconfig: 'owner'
 };
 async function run(s, c) {
   switch (c.t) {
@@ -410,6 +417,25 @@ async function run(s, c) {
     }
     case 'versions': return listVersions(c.kind);
     case 'install': await install(s, c.kind, c.version); return;
+    case 'java-list': {
+      const supported = [8, 11, 17, 21, 25];
+      const installed = supported.filter(v => !!findJava(path.join(RUNTIME, 'java' + v)));
+      return { supported, installed, selected: Number(cs(s).javaVersion) || 0 };
+    }
+    case 'java-install': {
+      const major = Number(c.major);
+      if (![8, 11, 17, 21, 25].includes(major)) throw new Error('Choose a supported Java version (8, 11, 17, 21, or 25)');
+      await ensureJava(s, major);
+      return { installed: major };
+    }
+    case 'java-select': {
+      const major = Number(c.major);
+      if (major !== 0 && ![8, 11, 17, 21, 25].includes(major)) throw new Error('Choose Automatic or a supported Java version');
+      if (major) await ensureJava(s, major);
+      cs(s).javaVersion = major;
+      saveCfg();
+      return { selected: major };
+    }
     case 'modrinth': return modrinthInstall(s, c.project, c.kind, c.mc);
     case 'ls': {
       const dir = safe(s, c.path);
